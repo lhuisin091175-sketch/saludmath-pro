@@ -1,1 +1,236 @@
-saludmath-pro
+name: SaludMath Pro - compilacion acumulativa
+on:
+  workflow_dispatch:
+    inputs:
+      solo_validar:
+        description: 'Solo ejecutar analisis y pruebas (sin APK)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: saludmath-pro-build
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Obtener repositorio
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configurar Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: false
+      - name: Crear proyecto Flutter aislado
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter create --platforms=android --org com.saludmath --project-name saludmath_pro "$RUNNER_TEMP/saludmath_pro"
+          cd "$RUNNER_TEMP/saludmath_pro"
+          sed -i 's/android:label="saludmath_pro"/android:label="SaludMath Pro"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/^version:.*/version: 0.1.0+1/' pubspec.yaml
+          rm -f test/widget_test.dart
+      - name: Aplicar bloque 001 acumulativo
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/saludmath_pro"
+          cat > lib/main.dart <<'DART_EOF'
+          import 'package:flutter/material.dart';
+          import 'math_engine.dart';
+          
+          void main() => runApp(const SaludMath());
+          
+          class SaludMath extends StatelessWidget {
+            const SaludMath({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+              title: 'SaludMath Pro', debugShowCheckedModeBanner: false,
+              theme: ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff087F79)), inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder())),
+              darkTheme: ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff087F79), brightness: Brightness.dark), inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder())),
+              home: const Home(),
+            );
+          }
+          
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override State<Home> createState() => _HomeState();
+          }
+          class _HomeState extends State<Home> {
+            String query = '';
+            String career = 'Todas las áreas';
+            int tab = 0;
+            static const icons = <String, IconData>{'imc': Icons.monitor_weight_outlined, 'dosis': Icons.medication_outlined, 'volumen': Icons.vaccines_outlined, 'goteo': Icons.water_drop_outlined, 'velocidad': Icons.speed, 'tiempo': Icons.schedule, 'balance': Icons.water, 'diuresis': Icons.opacity, 'conversion': Icons.swap_horiz, 'regla': Icons.calculate_outlined};
+            @override Widget build(BuildContext context) {
+              final filtered = tools.where((t) => '${t.name} ${t.subtitle} ${t.keywords}'.toLowerCase().contains(query.toLowerCase().trim())).toList();
+              if (career != 'Todas las áreas') {
+                filtered.sort((a,b) => (b.areas.contains(career)?1:0).compareTo(a.areas.contains(career)?1:0));
+              }
+              return Scaffold(appBar: AppBar(title: const Text('SaludMath Pro'), actions: [IconButton(tooltip: 'Acerca de', icon: const Icon(Icons.info_outline), onPressed: () => showAboutDialog(context: context, applicationName: 'SaludMath Pro', applicationVersion: '0.1.0 · Bloque 001', children: const [Text('Herramienta educativa offline. Los resultados matemáticos no constituyen prescripciones ni recomendaciones clínicas. No usar datos identificables de pacientes.')]))]),
+                bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(()=>tab=i), destinations: const [NavigationDestination(icon: Icon(Icons.calculate_outlined), label: 'Calcular'), NavigationDestination(icon: Icon(Icons.menu_book_outlined), label: 'Aprender'), NavigationDestination(icon: Icon(Icons.school_outlined), label: 'Practicar')]),
+                body: SafeArea(child: tab == 0 ? ListView(padding: const EdgeInsets.all(16), children: [
+                  Card(color: Theme.of(context).colorScheme.primaryContainer, child: const Padding(padding: EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('¿Qué necesitas calcular hoy?', style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold)), SizedBox(height: 8), Text('Aprende, calcula y comprende. Sin conexión a internet.')] ))),
+                  const SizedBox(height: 16), DropdownButtonFormField<String>(initialValue: career, isExpanded: true, decoration: const InputDecoration(labelText: 'Tu área de estudio'), items: const ['Todas las áreas','Enfermería','Medicina','Obstetricia','Nutrición','Farmacia','Tecnología Médica','Odontología','Otras áreas'].map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(), onChanged: (s)=>setState(()=>career=s!)),
+                  const SizedBox(height: 12), TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Buscar: gotas, dosis, peso…'), onChanged: (s)=>setState(()=>query=s)),
+                  const SizedBox(height: 16), Text('${filtered.length} calculadoras', style: Theme.of(context).textTheme.titleMedium), const SizedBox(height: 8),
+                  if(filtered.isEmpty) const Text('No encontramos resultados. Prueba con otra palabra.'),
+                  ...filtered.map((t)=>Card(child: ListTile(leading: CircleAvatar(child: Icon(icons[t.id] ?? Icons.calculate)), title: Text(t.name), subtitle: Text(t.subtitle), trailing: const Icon(Icons.chevron_right), onTap: ()=>Navigator.push(context, MaterialPageRoute(builder: (_)=>CalcPage(tool:t))))),
+                  const Padding(padding: EdgeInsets.all(8), child: Text('Uso académico. Verifica las unidades y los protocolos antes de cualquier aplicación clínica.'))
+                ]) : tab == 1 ? ListView(padding: const EdgeInsets.all(16), children: [Text('Biblioteca de fórmulas', style: Theme.of(context).textTheme.headlineSmall), const Text('Toca una fórmula para ver su explicación.'), ...tools.map((t)=>Card(child: ExpansionTile(title: Text(t.name), subtitle: Text(t.formula), children: [Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(t.explanation), const SizedBox(height: 8), Text(t.example), const SizedBox(height: 8), Text(t.caution)]))]))]) : const PracticePage()),
+              );
+            }
+          }
+          
+          class CalcPage extends StatefulWidget {
+            final Tool tool;
+            const CalcPage({super.key, required this.tool});
+            @override State<CalcPage> createState()=>_CalcPageState();
+          }
+          class _CalcPageState extends State<CalcPage> {
+            late final List<TextEditingController> controllers;
+            final form = GlobalKey<FormState>();
+            Result? result;
+            String? error;
+            bool details = true;
+            @override void initState(){super.initState();controllers=widget.tool.fields.map((_)=>TextEditingController()).toList();}
+            @override void dispose(){for(final c in controllers){c.dispose();}super.dispose();}
+            void calculate(){
+              FocusScope.of(context).unfocus();
+              if(!form.currentState!.validate()){setState(()=>result=null);return;}
+              try { final r=widget.tool.compute(controllers.map((c)=>parseNumber(c.text)!).toList()); setState((){result=r;error=null;details=true;}); }
+              on ArgumentError catch(e){setState((){error=e.message.toString();result=null;});}
+            }
+            @override Widget build(BuildContext context){final t=widget.tool;return Scaffold(appBar:AppBar(title:Text(t.name)),body:SafeArea(child:Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
+              Text(t.subtitle,style:Theme.of(context).textTheme.titleLarge), const SizedBox(height:8),Text(t.explanation),const SizedBox(height:16),
+              for(int i=0;i<t.fields.length;i++) Padding(padding:const EdgeInsets.only(bottom:16),child:TextFormField(controller:controllers[i],keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:InputDecoration(labelText:t.fields[i].label,helperText:t.fields[i].hint,helperMaxLines:3),onChanged:(_)=>setState((){result=null;error=null;}),validator:(s){final n=parseNumber(s??'');if(n==null)return 'Escribe un número válido';if(n<0||(!t.fields[i].zero&&n==0))return t.fields[i].zero?'No puede ser negativo':'Debe ser mayor que cero';return null;})),
+              Wrap(spacing:8,runSpacing:8,children:[FilledButton.icon(onPressed:calculate,icon:const Icon(Icons.calculate),label:const Text('Calcular')),OutlinedButton(onPressed:(){for(final c in controllers){c.clear();}form.currentState!.reset();setState((){result=null;error=null;});},child:const Text('Limpiar'))]),
+              if(error!=null) Padding(padding:const EdgeInsets.only(top:16),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
+              if(result!=null) ...[const SizedBox(height:16),Card(color:Theme.of(context).colorScheme.primaryContainer,child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Resultado matemático'),SelectableText(result!.answer,style:Theme.of(context).textTheme.headlineMedium),if(result!.note.isNotEmpty) Text(result!.note)]))),TextButton.icon(onPressed:()=>setState(()=>details=!details),icon:Icon(details?Icons.expand_less:Icons.expand_more),label:Text(details?'Ocultar procedimiento':'Ver paso a paso')),if(details) ...[Text('1. Fórmula: ${t.formula}'),const SizedBox(height:8),Text('2. Sustituimos: ${result!.work}'),const SizedBox(height:8),Text('3. Resultado: ${result!.answer}')]],
+              const SizedBox(height:20),Text(t.caution,style:Theme.of(context).textTheme.bodySmall),
+            ]))));}
+          }
+          
+          class PracticePage extends StatefulWidget {
+            const PracticePage({super.key});
+            @override State<PracticePage> createState()=>_PracticePageState();
+          }
+          class _PracticePageState extends State<PracticePage>{
+            int index=0,attempts=0,correct=0; bool hint=false,checked=false,good=false;
+            final answer=TextEditingController();
+            @override void dispose(){answer.dispose();super.dispose();}
+            void next(){setState((){index=(index+1)%exercises.length;hint=false;checked=false;good=false;answer.clear();});}
+            @override Widget build(BuildContext context){final e=exercises[index];return ListView(padding:const EdgeInsets.all(16),children:[Text('Practica a tu ritmo',style:Theme.of(context).textTheme.headlineSmall),Text('Aciertos: $correct / $attempts intentos'),const SizedBox(height:12),Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Ejercicio ${index+1} de ${exercises.length}',style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:12),Text(e.question),const SizedBox(height:16),TextField(controller:answer,enabled:!checked,keyboardType:const TextInputType.numberWithOptions(decimal:true,signed:true),decoration:InputDecoration(labelText:'Respuesta (${e.unit})')),const SizedBox(height:12),Wrap(spacing:8,runSpacing:8,children:[FilledButton(onPressed:checked?null:(){final n=parseNumber(answer.text);if(n==null){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Escribe una respuesta numérica.')));return;}setState((){checked=true;attempts++;good=(n-e.answer).abs()<=e.tolerance;if(good)correct++;});},child:const Text('Comprobar')),OutlinedButton(onPressed:()=>setState(()=>hint=!hint),child:const Text('Pista'))]),if(hint) Padding(padding:const EdgeInsets.only(top:12),child:Text(e.hint)),if(checked) ...[const SizedBox(height:12),Text(good?'¡Correcto!':'Revisa el procedimiento.',style:Theme.of(context).textTheme.titleMedium),Text(e.solution),const SizedBox(height:8),FilledButton.tonal(onPressed:next,child:const Text('Siguiente ejercicio'))]]))),const Text('Situaciones ficticias para practicar matemáticas.')]);}
+          }
+          DART_EOF
+          cat > lib/math_engine.dart <<'DART_EOF'
+          // Cálculos aritméticos para ejercicios, sin prescripción ni dosis recomendadas.
+          double? parseNumber(String s){final n=double.tryParse(s.trim().replaceAll(',','.'));return n!=null&&n.isFinite?n:null;}
+          String fmt(double n){if(!n.isFinite)throw ArgumentError('Resultado fuera del rango numérico.'); if(n!=0&&(n.abs()<0.000001||n.abs()>=1e9))return n.toStringAsExponential(5);return n.toStringAsFixed(6).replaceFirst(RegExp(r'0+$'),'').replaceFirst(RegExp(r'\.$'),'').replaceAll('.',',');}
+          class Field {final String label,hint;final bool zero;const Field(this.label,this.hint,{this.zero=false});}
+          class Result {final String answer,work,note;const Result(this.answer,this.work,[this.note='']);}
+          class Tool {final String id,name,subtitle,keywords,formula,explanation,example,caution; final List<String> areas; final List<Field> fields;final Result Function(List<double>) compute;const Tool({required this.id,required this.name,required this.subtitle,required this.keywords,required this.formula,required this.explanation,required this.example,required this.caution,required this.areas,required this.fields,required this.compute});}
+          const clinical='Simulación educativa. No sustituye una indicación profesional. Verifica el medicamento, las unidades y el protocolo institucional.';
+          const general='Uso académico. El resultado matemático no determina una conducta clínica.';
+          Result basic(double n,String unit,String work,[String note=''])=>Result('${fmt(n)} $unit',work,note);
+          Result imc(List<double> a){final h=a[1]/100;return basic(a[0]/(h*h),'kg/m²','${fmt(a[0])} ÷ (${fmt(h)} × ${fmt(h)})','Estatura convertida de cm a m.');}
+          Result dose(List<double> a)=>basic(a[0]/a[1],'tabletas','${fmt(a[0])} ÷ ${fmt(a[1])}','Resultado teórico. No todas las tabletas pueden fraccionarse.');
+          Result volume(List<double> a)=>basic(a[0]/a[1]*a[2],'mL','${fmt(a[0])} ÷ ${fmt(a[1])} × ${fmt(a[2])}');
+          Result drip(List<double> a){final n=(a[0]/a[1])*(a[2]/60);return basic(n,'gotas/min','${fmt(a[0])} × ${fmt(a[2])} ÷ (${fmt(a[1])} × 60)','Sin redondear a gotas enteras. Verifica el factor del equipo.');}
+          Result rate(List<double> a)=>basic(a[0]/a[1],'mL/h','${fmt(a[0])} ÷ ${fmt(a[1])}');
+          Result duration(List<double> a)=>basic(a[0]/a[1],'h','${fmt(a[0])} ÷ ${fmt(a[1])}','El decimal representa una fracción de hora, no minutos.');
+          Result balance(List<double> a){final n=a[0]-a[1];return basic(n,'mL','${fmt(a[0])} − ${fmt(a[1])}',n>0?'Balance registrado positivo.':n<0?'Balance registrado negativo.':'Balance registrado neutro.');}
+          Result urine(List<double> a)=>basic(a[0]/a[1]/a[2],'mL/kg/h','${fmt(a[0])} ÷ (${fmt(a[1])} × ${fmt(a[2])})');
+          Result convert(List<double> a)=>basic(a[0]*1000,'mg','${fmt(a[0])} × 1000');
+          Result rule(List<double> a)=>basic(a[1]/a[0]*a[2],'unidades de B','${fmt(a[1])} × ${fmt(a[2])} ÷ ${fmt(a[0])}');
+          final tools=<Tool>[
+          Tool(id:'dosis',name:'Dosis en tabletas',subtitle:'Cantidad teórica de tabletas',keywords:'medicamento pastilla dosis oral comprimido',formula:'Tabletas = dosis indicada ÷ cantidad por tableta',explanation:'Introduce una dosis ya indicada y la cantidad disponible por tableta, ambas en mg.',example:'250 mg ÷ 500 mg/tableta = 0,5 tabletas teóricas.',caution:clinical,areas:['Enfermería','Medicina','Farmacia','Obstetricia','Odontología'],fields:[Field('Dosis indicada (mg)','Ejemplo: 250'),Field('Contenido por tableta (mg)','Ejemplo: 500')],compute:dose),
+          Tool(id:'volumen',name:'Volumen de medicamento',subtitle:'Calcula los mL correspondientes',keywords:'ampolla jeringa dosis solución concentracion',formula:'mL = dosis indicada × volumen disponible ÷ cantidad disponible',explanation:'Usa una dosis y una presentación conocidas. Las dos cantidades deben estar en mg.',example:'100 mg × 2 mL ÷ 200 mg = 1 mL.',caution:clinical,areas:['Enfermería','Medicina','Farmacia','Obstetricia','Odontología'],fields:[Field('Dosis indicada (mg)','Ejemplo: 100'),Field('Cantidad disponible (mg)','Ejemplo: 200'),Field('Volumen disponible (mL)','Ejemplo: 2')],compute:volume),
+          Tool(id:'goteo',name:'Goteo intravenoso',subtitle:'Gotas por minuto',keywords:'macrogotas microgotas suero venoclisis infusion infusión',formula:'Gotas/min = volumen × factor ÷ (horas × 60)',explanation:'Calcula a partir del volumen, tiempo y factor de goteo especificado en el equipo.',example:'500 × 20 ÷ (4 × 60) ≈ 41,67 gotas/min.',caution:clinical,areas:['Enfermería','Medicina','Obstetricia'],fields:[Field('Volumen (mL)','Ejemplo: 500'),Field('Tiempo (h)','Ejemplo: 4'),Field('Factor (gotas/mL)','Ejemplo: 20; usa el factor real del equipo')],compute:drip),
+          Tool(id:'velocidad',name:'Velocidad de infusión',subtitle:'Mililitros por hora',keywords:'bomba suero ml/h goteo flujo',formula:'mL/h = volumen ÷ horas',explanation:'Calcula el volumen por hora de una infusión simulada.',example:'500 mL ÷ 4 h = 125 mL/h.',caution:clinical,areas:['Enfermería','Medicina','Obstetricia'],fields:[Field('Volumen (mL)','Ejemplo: 500'),Field('Tiempo (h)','Ejemplo: 4')],compute:rate),
+          Tool(id:'tiempo',name:'Tiempo de infusión',subtitle:'Duración en horas',keywords:'horas minutos tiempo duracion duración volumen',formula:'Horas = volumen ÷ velocidad',explanation:'Calcula la duración a velocidad constante.',example:'500 mL ÷ 125 mL/h = 4 h.',caution:clinical,areas:['Enfermería','Medicina','Obstetricia'],fields:[Field('Volumen (mL)','Ejemplo: 500'),Field('Velocidad (mL/h)','Ejemplo: 125')],compute:duration),
+          Tool(id:'imc',name:'Índice de masa corporal',subtitle:'IMC a partir del peso y la talla',keywords:'imc peso talla antropometria nutricion',formula:'IMC = peso (kg) ÷ estatura (m)²',explanation:'Introduce la estatura en centímetros. La aplicación la convierte a metros.',example:'65 ÷ 1,65² ≈ 23,88 kg/m².',caution:'El IMC no es un diagnóstico ni se interpreta igual en todas las edades o situaciones.',areas:['Nutrición','Medicina','Enfermería','Obstetricia'],fields:[Field('Peso (kg)','Ejemplo: 65'),Field('Estatura (cm)','Ejemplo: 165')],compute:imc),
+          Tool(id:'balance',name:'Balance hídrico',subtitle:'Ingresos menos egresos registrados',keywords:'liquidos líquidos agua balance orina',formula:'Balance = ingresos − egresos',explanation:'Suma los ingresos y egresos de un mismo período antes de introducirlos. No estima pérdidas no registradas.',example:'2100 − 1500 = +600 mL.',caution:general,areas:['Enfermería','Medicina','Obstetricia','Nutrición'],fields:[Field('Ingresos totales (mL)','Ejemplo: 2100',zero:true),Field('Egresos totales (mL)','Ejemplo: 1500',zero:true)],compute:balance),
+          Tool(id:'diuresis',name:'Diuresis por peso',subtitle:'Mililitros por kg y hora',keywords:'orina riñon renal diuresis',formula:'Diuresis = orina ÷ (peso × horas)',explanation:'Relaciona el volumen de orina registrado con el peso y el tiempo.',example:'300 ÷ (60 × 5) = 1 mL/kg/h.',caution:general,areas:['Enfermería','Medicina'],fields:[Field('Orina (mL)','Ejemplo: 300',zero:true),Field('Peso (kg)','Ejemplo: 60'),Field('Tiempo (h)','Ejemplo: 5')],compute:urine),
+          Tool(id:'conversion',name:'Gramos a miligramos',subtitle:'Conversión de unidades de masa',keywords:'gramos mg g conversiones unidades',formula:'mg = g × 1000',explanation:'Un gramo equivale a mil miligramos.',example:'0,5 g × 1000 = 500 mg.',caution:general,areas:['Farmacia','Tecnología Médica','Odontología','Nutrición','Medicina','Enfermería','Obstetricia'],fields:[Field('Cantidad (g)','Ejemplo: 0,5',zero:true)],compute:convert),
+          Tool(id:'regla',name:'Regla de tres directa',subtitle:'Aprende proporciones',keywords:'matematica matemática regla tres proporciones',formula:'X = B × C ÷ A',explanation:'Si A corresponde a B, calcula cuánto corresponde a C en una proporción directa.',example:'Si 2 corresponden a 10, entonces 4 corresponden a 20.',caution:general,areas:['Farmacia','Tecnología Médica','Odontología','Nutrición','Medicina','Enfermería','Obstetricia'],fields:[Field('Valor A','Ejemplo: 2'),Field('Valor B','Ejemplo: 10',zero:true),Field('Valor C','Ejemplo: 4',zero:true)],compute:rule),
+          ];
+          class Exercise{final String question,unit,hint,solution;final double answer,tolerance;const Exercise(this.question,this.unit,this.hint,this.solution,this.answer,[this.tolerance=0.001]);}
+          const exercises=[Exercise('Convierte 0,75 gramos a miligramos.','mg','Multiplica por 1000.','0,75 × 1000 = 750 mg.',750),Exercise('Una simulación registra 1800 mL de ingresos y 2200 mL de egresos. ¿Cuál es el balance?','mL','Resta egresos a ingresos.','1800 − 2200 = −400 mL.',-400),Exercise('En un ejercicio, se distribuyen 600 mL a lo largo de 5 horas. Calcula la velocidad.','mL/h','Divide volumen entre horas.','600 ÷ 5 = 120 mL/h.',120),Exercise('Una persona ficticia pesa 64 kg y mide 160 cm. Calcula el IMC con dos decimales.','kg/m²','Convierte la talla a metros y elévala al cuadrado.','64 ÷ 1,6² = 25 kg/m².',25,0.01),Exercise('Si 2 unidades corresponden a 8, ¿cuánto corresponde a 5?','unidades','Multiplica 8 por 5 y divide entre 2.','8 × 5 ÷ 2 = 20.',20)];
+          DART_EOF
+          cat > test/math_engine_test.dart <<'DART_EOF'
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:saludmath_pro/math_engine.dart';
+          void main(){
+           test('Todas las herramientas tienen casos aritméticos de referencia',(){
+           expect(tools.length,10);
+           expect(dose([250,500]).answer,'0,5 tabletas');
+           expect(volume([100,200,2]).answer,'1 mL');
+           expect(drip([500,4,20]).answer,'41,666667 gotas/min');
+           expect(rate([500,4]).answer,'125 mL/h');
+           expect(duration([500,125]).answer,'4 h');
+           expect(imc([64,160]).answer,'25 kg/m²');
+           expect(balance([1800,2200]).answer,'-400 mL');
+           expect(urine([300,60,5]).answer,'1 mL/kg/h');
+           expect(convert([0.5]).answer,'500 mg');
+           expect(rule([2,10,4]).answer,'20 unidades de B');
+           });
+           test('Entrada decimal y resultados no finitos',(){expect(parseNumber('0,5'),0.5);expect(parseNumber('NaN'),isNull);expect(parseNumber('Infinity'),isNull);expect(()=>rate([1,0]),throwsArgumentError);});
+          }
+          DART_EOF
+      - name: Analizar y probar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/saludmath_pro"
+          flutter pub get
+          dart format lib test
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Guardar codigo fuente
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/saludmath_pro"
+          mkdir -p "$RUNNER_TEMP/saludmath_artifacts"
+          zip -q -r "$RUNNER_TEMP/saludmath_artifacts/SaludMath-Pro-001-fuentes.zip" lib test android pubspec.yaml pubspec.lock analysis_options.yaml -x 'android/local.properties' 'android/.gradle/*' 'android/app/build/*' 'android/build/*'
+      - name: Publicar respaldo de fuentes
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaludMath-Pro-001-fuentes
+          path: ${{ runner.temp }}/saludmath_artifacts/SaludMath-Pro-001-fuentes.zip
+          if-no-files-found: error
+      - name: Compilar APK de prueba
+        if: ${{ !inputs.solo_validar }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/saludmath_pro"
+          flutter build apk --debug
+          cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/saludmath_artifacts/SaludMath-Pro-001.apk"
+          cd "$RUNNER_TEMP/saludmath_artifacts"
+          sha256sum SaludMath-Pro-001.apk > SHA256SUMS.txt
+      - name: Publicar APK Android
+        if: ${{ !inputs.solo_validar }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaludMath-Pro-001-APK
+          path: |
+            ${{ runner.temp }}/saludmath_artifacts/SaludMath-Pro-001.apk
+            ${{ runner.temp }}/saludmath_artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Resumen
+        shell: bash
+        run: |
+          echo '## SaludMath Pro - Bloque acumulativo 001' >> "$GITHUB_STEP_SUMMARY"
+          echo '10 calculadoras, biblioteca y 5 ejercicios. Uso educativo.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Descarga el artefacto APK desde el resumen de esta ejecucion. Si elegiste solo_validar, se omite la APK.' >> "$GITHUB_STEP_SUMMARY"
