@@ -1,0 +1,178 @@
+name: SaludMath Pro - APK directa RC4
+run-name: Publicar instalador RC4 sin recompilar
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Opcional: ID de una compilación RC4 exitosa; vacío = buscar automáticamente'
+        required: false
+        type: string
+        default: ''
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: saludmath-pro-publicar-apk-rc4
+  cancel-in-progress: false
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Recuperar, verificar y publicar instalador
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, shutil, subprocess, tempfile, zipfile
+          from pathlib import Path
+
+          repo = os.environ["GH_REPO"]
+          tag = "saludmath-v1.0.0-rc4-apk"
+          filename = "SaludMath-Pro-RC4.apk"
+          url = f"https://github.com/{repo}/releases/download/{tag}/{filename}"
+          expected_workflow = "saludmathproversion10rc4"
+
+          def gh(*args):
+              command = ["gh", *args] if args[0] == "api" else ["gh", *args, "--repo", repo]
+              return subprocess.check_output(command, text=True).strip()
+
+          def is_rc4(run):
+              name = re.sub(r"[^a-z0-9]", "", run.get("workflowName", "").lower())
+              return (name == expected_workflow and run.get("headBranch") == "main"
+                      and run.get("conclusion") == "success")
+
+          def hash_file(path):
+              with open(path, "rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          def apk_files(folder):
+              paths = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".apk"]
+              if not paths:
+                  # También admite un APK dentro de un ZIP del artefacto.
+                  for i, archive in enumerate(list(folder.rglob("*.zip"))):
+                      with zipfile.ZipFile(archive) as z:
+                          for j, entry in enumerate(z.infolist()):
+                              if not entry.is_dir() and entry.filename.lower().endswith(".apk"):
+                                  if entry.file_size > 300 * 1024 * 1024:
+                                      raise RuntimeError("APK superior al límite de extracción.")
+                                  out = folder / f"nested-{i}-{j}" / Path(entry.filename).name
+                                  out.parent.mkdir(parents=True, exist_ok=True)
+                                  with z.open(entry) as src, out.open("wb") as dst:
+                                      shutil.copyfileobj(src, dst)
+                                  paths.append(out)
+              return paths
+
+          def choose_apk(paths):
+              distinct = {}
+              for p in paths:
+                  if not zipfile.is_zipfile(p):
+                      raise RuntimeError(f"Archivo APK no válido: {p.name}")
+                  with zipfile.ZipFile(p) as z:
+                      if "AndroidManifest.xml" not in z.namelist():
+                          raise RuntimeError(f"Falta AndroidManifest.xml: {p.name}")
+                  distinct.setdefault(hash_file(p), p)
+              if len(distinct) == 1:
+                  return next(iter(distinct.values()))
+              if distinct:
+                  preferred = [p for p in distinct.values()
+                               if "universal" in p.name.lower() or p.name.lower() == "app-release.apk"]
+                  if len(preferred) == 1:
+                      return preferred[0]
+                  raise RuntimeError("Hay varios APK distintos sin un instalador universal inequívoco.")
+              return None
+
+          requested = os.getenv("SOURCE_RUN_ID", "").strip()
+          fields = "databaseId,workflowName,headBranch,headSha,conclusion"
+          if requested:
+              if not requested.isdigit():
+                  raise RuntimeError("El ID de la compilación debe contener solo números.")
+              runs = [json.loads(gh("run", "view", requested, "--json", fields))]
+          else:
+              runs = json.loads(gh("run", "list", "--branch", "main", "--status", "success",
+                                   "--limit", "100", "--json", fields))
+          runs = [run for run in runs if is_rc4(run)]
+          if not runs:
+              raise RuntimeError("No encontré una compilación RC4 exitosa en main.")
+
+          with tempfile.TemporaryDirectory() as tmp:
+              work = Path(tmp)
+              selected = None
+              for run in runs:
+                  run_id = str(run["databaseId"])
+                  names = gh("api", f"repos/{repo}/actions/runs/{run_id}/artifacts",
+                             "--paginate", "--jq", '.artifacts[] | select(.expired == false) | .name')
+                  names = [n for n in names.splitlines() if n]
+                  primary = [n for n in names if "apk" in n.lower()]
+                  other = [n for n in names if n not in primary]
+                  for group in (primary, other):
+                      if not group:
+                          continue
+                      folder = work / f"run-{run_id}" / ("primary" if group is primary else "other")
+                      folder.mkdir(parents=True, exist_ok=True)
+                      for i, name in enumerate(group):
+                          dest = folder / str(i)
+                          dest.mkdir()
+                          gh("run", "download", run_id, "--name", name, "--dir", str(dest))
+                      selected = choose_apk(apk_files(folder))
+                      if selected:
+                          break
+                  if selected:
+                      break
+              if not selected:
+                  raise RuntimeError("Las compilaciones RC4 exitosas no tienen un APK disponible. "
+                                     "Es posible que el artefacto haya caducado o sea solo validación.")
+
+              # No se modifica ni se vuelve a firmar el APK original.
+              apk = work / filename
+              shutil.copyfile(selected, apk)
+              sdk = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
+              signer = shutil.which("apksigner")
+              if not signer and sdk:
+                  tools = sorted(Path(sdk).glob("build-tools/*/apksigner"), reverse=True)
+                  signer = str(tools[0]) if tools else None
+              if not signer:
+                  raise RuntimeError("No se encontró apksigner para verificar el instalador.")
+              subprocess.run([signer, "verify", "--verbose", str(apk)], check=True)
+              sha = hash_file(apk)
+              sha_file = work / (filename + ".sha256")
+              sha_file.write_text(f"{sha}  {filename}\n", encoding="utf-8")
+              notes = (
+                  "Versión candidata RC4: instalador Android original recuperado de una "
+                  "compilación exitosa, sin recompilar ni volver a firmar.\n\n"
+                  f"Compilación: https://github.com/{repo}/actions/runs/{run_id}\n"
+                  f"SHA-256: {sha}\n"
+                  "Herramienta de apoyo educativo; no sustituye la comprobación clínica "
+                  "independiente ni los protocolos institucionales."
+              )
+              # No sobrescribir una publicación anterior ni cambiar sus bytes.
+              existing = subprocess.run(["gh", "release", "view", tag, "--repo", repo,
+                                         "--json", "assets", "--jq", ".assets[].name"],
+                                        text=True, capture_output=True)
+              if existing.returncode == 0:
+                  if filename not in existing.stdout.splitlines():
+                      raise RuntimeError("El tag ya existe, pero no contiene el APK esperado.")
+                  check = work / "existing"
+                  check.mkdir()
+                  gh("release", "download", tag, "--pattern", filename, "--dir", str(check))
+                  if hash_file(check / filename) != sha:
+                      raise RuntimeError("Ya existe una publicación RC4 con otro APK. No se sobrescribe.")
+              else:
+                  gh("release", "create", tag, str(apk), str(sha_file),
+                     "--title", "SaludMath Pro 1.0 RC4 - APK directa",
+                     "--notes", notes, "--target", run["headSha"], "--prerelease")
+              # Confirma que el archivo publicado es el mismo que fue verificado.
+              published = work / "published"
+              published.mkdir()
+              gh("release", "download", tag, "--pattern", filename, "--dir", str(published))
+              if hash_file(published / filename) != sha:
+                  raise RuntimeError("La descarga publicada no coincide con el APK original.")
+              print("Descarga directa:", url)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"## Instalador RC4 listo\n\n[Descargar APK sin ZIP]({url})\n\n"
+                                f"SHA-256: `{sha}`\n")
+          PY
